@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Balloon ไอออนิก และ โคเวเลนต์ Challenge</title>
+    
+    <!-- นำเข้า Tailwind CSS และ FontAwesome สำหรับดีไซน์สุดพรีเมียม -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;700&family=Kanit:wght@300;400;600;700&display=swap" rel="stylesheet">
+
+    <!-- นำเข้า MediaPipe Hands และ Camera สำหรับระบบ AR AI Motion Tracking -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            font-family: 'Kanit', 'Comfortaa', sans-serif;
+            background-color: #0b0f19;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        /* กระจกสะท้อนสำหรับกล้อง */
+        #webcam {
+            transform: scaleX(-1);
+            object-fit: cover;
+        }
+        /* คลาสสร้างความโปร่งใสและเบลอพื้นหลังสไตล์ Glassmorphism */
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.45);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        /* แอนิเมชันเรืองแสง */
+        @keyframes pulse-glow {
+            0%, 100% { box-shadow: 0 0 15px rgba(0, 255, 240, 0.4); }
+            50% { box-shadow: 0 0 25px rgba(0, 255, 240, 0.8); }
+        }
+        .laser-pointer {
+            animation: pulse-glow 1.5s infinite;
+        }
+    </style>
+</head>
+<body class="w-screen h-screen relative">
+
+    <!-- กล้องวิดีโอ (ซ่อนอยู่เบื้องหลังเพื่อทำหน้าที่เป็นภาพพื้นหลัง AR) -->
+    <video id="webcam" class="absolute inset-0 w-full h-full opacity-30 z-0 pointer-events-none" autoplay playsinline></video>
+
+    <!-- Canvas หลักสำหรับวาดเกม ลอยอยู่บนกล้อง -->
+    <canvas id="game-canvas" class="absolute inset-0 w-full h-full z-10"></canvas>
+
+    <!-- UI แผงควบคุมและข้อมูลสถานะ (ลอยอยู่ด้านบนสุด) -->
+    <div id="ui-layer" class="absolute inset-x-0 top-0 p-6 z-20 pointer-events-none hidden">
+        <div class="max-w-7xl mx-auto flex justify-between items-start">
+            <!-- ส่วนคะแนนและคอมโบ -->
+            <div class="flex flex-col gap-2">
+                <div class="glass-panel text-white font-bold text-2xl px-6 py-3 rounded-2xl flex items-center gap-3 shadow-2xl pointer-events-auto">
+                    <i class="fa-solid fa-star text-yellow-400"></i>
+                    <span>คะแนน: <span id="score-text" class="text-emerald-400">0</span></span>
+                </div>
+                <div id="combo-badge" class="glass-panel text-white font-bold text-lg px-4 py-1.5 rounded-xl flex items-center gap-2 shadow-lg transition-all duration-300 transform scale-0 origin-left">
+                    <span class="text-rose-400 animate-bounce">🔥 COMBO <span id="combo-count">x0</span></span>
+                </div>
+            </div>
+
+            <!-- กล่องภารกิจแจ้งเตือนเป้าหมาย -->
+            <div class="glass-panel border-rose-500/50 border-2 px-8 py-3 rounded-2xl text-center shadow-xl flex flex-col items-center">
+                <span class="text-white text-xs tracking-wider uppercase opacity-80">ภารกิจพิเศษ</span>
+                <span class="text-rose-400 font-bold text-2xl animate-pulse">เจาะเฉพาะ "สารประกอบไอออนิก"</span>
+            </div>
+
+            <!-- ส่วนเวลาถอยหลังและตั้งค่าเสียง -->
+            <div class="flex flex-col items-end gap-2">
+                <div class="glass-panel text-white font-bold text-2xl px-6 py-3 rounded-2xl flex items-center gap-3 shadow-2xl">
+                    <i class="fa-solid fa-hourglass-half text-cyan-400 animate-spin" style="animation-duration: 3s;"></i>
+                    <span>เวลา: <span id="timer-text" class="text-cyan-400">120</span> วินาที</span>
+                </div>
+                <!-- ปุ่มสลับเสียงเปิด/ปิดดนตรีประกอบ -->
+                <button id="sound-btn" class="glass-panel text-white font-semibold text-sm px-4 py-2 rounded-xl flex items-center gap-2 shadow-md pointer-events-auto hover:bg-slate-800/60 transition" onclick="toggleMute()">
+                    <i id="sound-icon" class="fa-solid fa-volume-high text-emerald-400"></i>
+                    <span id="sound-status">เปิดเสียงดนตรี</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ส่วนควบคุมแจ้งเตือนความปลอดภัยของกล้อง หรือโหมดสำรอง -->
+    <div id="fallback-notification" class="absolute bottom-6 left-6 glass-panel text-slate-300 text-sm px-4 py-2.5 rounded-xl z-20 flex items-center gap-2 shadow-lg pointer-events-none transition-all duration-500 opacity-0">
+        <i class="fa-solid fa-circle-info text-amber-400"></i>
+        <span>กล้องยังไม่พร้อม? สามารถใช้ เมาส์/สัมผัสหน้าจอ ในการเจาะทดแทนได้เช่นกัน!</span>
+    </div>
+
+    <!-- หน้าจอเริ่มต้นเกม (Start Menu Screen) -->
+    <div id="start-screen" class="absolute inset-0 bg-slate-950/90 flex flex-col justify-center items-center z-30 px-4 text-center">
+        <!-- เอฟเฟกต์ตกแต่งรอบ ๆ -->
+        <div class="absolute -top-10 -left-10 w-96 h-96 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute -bottom-10 -right-10 w-96 h-96 bg-fuchsia-500/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="max-w-2xl glass-panel p-10 rounded-3xl border border-white/10 shadow-2xl relative">
+            <span class="text-cyan-400 font-bold uppercase tracking-widest text-sm bg-cyan-950/50 px-4 py-1.5 rounded-full border border-cyan-500/30">AR Interactive Educational Game</span>
+            <h1 class="text-5xl md:text-6xl font-black text-white mt-6 tracking-tight leading-none bg-gradient-to-r from-cyan-400 via-purple-400 to-pink-500 bg-clip-text text-transparent">Balloon ไอออนิก</h1>
+            <h2 class="text-xl md:text-2xl text-slate-300 font-medium mt-3">"สารประกอบไอออนิก และโคเวเลนต์" Challenge</h2>
+            
+            <hr class="border-white/10 my-6">
+
+            <div class="text-left text-slate-300 space-y-4 mb-8 text-sm md:text-base leading-relaxed">
+                <div class="flex items-start gap-3">
+                    <span class="bg-emerald-500/20 text-emerald-400 p-1.5 rounded-lg font-bold"><i class="fa-solid fa-hand-pointer"></i></span>
+                    <p>ขยับนิ้วชี้ผ่านเว็บแคมเพื่อเจาะ หรือใช้นิ้วชี้แตะหน้าจอโทรศัพท์/แท็บเล็ตได้โดยตรง</p>
+                </div>
+                <div class="flex items-start gap-3">
+                    <span class="bg-rose-500/20 text-rose-400 p-1.5 rounded-lg font-bold"><i class="fa-solid fa-circle-check"></i></span>
+                    <p>เจาะลูกโป่งที่เป็น <strong>"สารประกอบไอออนิก" (โลหะ + อโลหะ)</strong> ได้รับ <span class="text-emerald-400 font-bold">+10 คะแนน</span></p>
+                </div>
+                <div class="flex items-start gap-3">
+                    <span class="bg-amber-500/20 text-amber-400 p-1.5 rounded-lg font-bold"><i class="fa-solid fa-triangle-exclamation"></i></span>
+                    <p>ระวัง! หากเจาะ <strong>"สารประกอบโคเวเลนต์" (อโลหะ + อโลหะ)</strong> จะโดนหัก <span class="text-rose-400 font-bold">-5 คะแนน</span></p>
+                </div>
+            </div>
+
+            <!-- ข้อความโหลดและปุ่มเริ่ม -->
+            <div class="flex flex-col items-center justify-center gap-4">
+                <div id="ai-loading" class="flex items-center gap-3 text-slate-400">
+                    <div class="w-6 h-6 border-4 border-cyan-500 border-t-transparent rounded-full animate-spin"></div>
+                    <span>ระบบ AI ตรวจจับมือและนิ้วกำลังเริ่มต้น...</span>
+                </div>
+                <button id="start-btn" class="hidden px-10 py-5 bg-gradient-to-r from-cyan-400 to-fuchsia-600 hover:from-cyan-300 hover:to-fuchsia-500 text-white font-extrabold text-2xl rounded-2xl shadow-xl transform hover:scale-105 transition-all duration-300 border-2 border-white/20" onclick="startGame()">
+                    เข้าสู่ความสนุก!
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- หน้าจอสรุปผลคะแนนและโหมดเรียนรู้ย้อนหลัง (Game Over & Review Mode) -->
+    <div id="gameover-screen" class="absolute inset-0 bg-slate-950/95 flex flex-col justify-center items-center z-30 px-4 py-8 overflow-y-auto hidden">
+        <div class="max-w-4xl w-full glass-panel p-8 rounded-3xl border border-white/10 shadow-2xl my-auto">
+            <h1 class="text-4xl md:text-5xl font-extrabold text-white text-center leading-none">ยินดีด้วย! จบการทดสอบ</h1>
+            
+            <!-- แผงแสดงถ้วยรางวัลและคะแนน -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-8">
+                <div class="bg-slate-900/50 border border-white/5 rounded-2xl p-6 text-center flex flex-col justify-center items-center">
+                    <span class="text-slate-400 text-xs uppercase font-semibold">คะแนนสุดท้ายของคุณ</span>
+                    <h2 id="final-score" class="text-6xl md:text-7xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-400 to-yellow-300 my-4">0</h2>
+                    <p id="player-rank" class="text-lg text-slate-200 font-bold">กำลังประเมินระดับ...</p>
+                    <div id="medal-container" class="mt-4 transform hover:scale-110 transition duration-300">
+                        <!-- จะอัปเดตเหรียญรางวัลด้วย JS -->
+                        <span id="medal-emoji" class="text-7xl block drop-shadow-[0_10px_20px_rgba(251,191,36,0.3)]">🥇</span>
+                    </div>
+                </div>
+
+                <!-- การ์ดทบทวนความแตกต่าง (Educational Review) -->
+                <div class="bg-slate-900/50 border border-white/5 rounded-2xl p-6 text-left">
+                    <h3 class="text-xl font-bold text-cyan-400 mb-4 flex items-center gap-2">
+                        <i class="fa-solid fa-book-open"></i> สรุปสูตรเคมีเพื่อการจดจำ
+                    </h3>
+                    <div class="space-y-4 max-h-[220px] overflow-y-auto pr-2 text-sm">
+                        <div class="border-l-4 border-rose-500 pl-3">
+                            <span class="font-bold text-rose-400">สารประกอบไอออนิก (Ionic)</span>
+                            <p class="text-slate-300 mt-1">เกิดจากแรงยึดเหนี่ยวระหว่างไอออนบวก (โลหะ) กับไอออนลบ (อโลหะ)</p>
+                            <span class="text-xs text-slate-400 block mt-1">ตัวอย่าง: NaCl, MgO, CaCl₂, Al₂O₃, NaOH</span>
+                        </div>
+                        <div class="border-l-4 border-cyan-500 pl-3">
+                            <span class="font-bold text-cyan-400">สารประกอบโคเวเลนต์ (Covalent)</span>
+                            <p class="text-slate-300 mt-1">เกิดจากอะตอมของอโลหะใช้เวเลนซ์อิเล็กตรอนร่วมกัน</p>
+                            <span class="text-xs text-slate-400 block mt-1">ตัวอย่าง: H₂O, CO₂, NH₃, CO, CH₄, SO₂</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ปุ่มเล่นใหม่หรือแชร์ผลลัพธ์ -->
+            <div class="flex flex-col sm:flex-row justify-center items-center gap-4 mt-8">
+                <button class="w-full sm:w-auto px-8 py-4 bg-gradient-to-r from-emerald-400 to-teal-600 hover:from-emerald-300 hover:to-teal-500 text-white font-bold text-lg rounded-xl shadow-lg transform active:scale-95 transition" onclick="resetGame()">
+                    <i class="fa-solid fa-rotate-right mr-2"></i> เล่นอีกรอบเพื่อทำลายสถิติ
+                </button>
+                <button class="w-full sm:w-auto px-8 py-4 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-lg rounded-xl shadow-md border border-white/10 transition" onclick="window.location.reload();">
+                    <i class="fa-solid fa-house mr-2"></i> กลับหน้าแรก
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- สคริปต์กลไกขับเคลื่อนความสนุกทั้งหมดของเกม -->
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const canvasElement = document.getElementById('game-canvas');
+        const ctx = canvasElement.getContext('2d');
+
+        // การอ้างอิง UI
+        const scoreText = document.getElementById('score-text');
+        const timerText = document.getElementById('timer-text');
+        const comboBadge = document.getElementById('combo-badge');
+        const comboCount = document.getElementById('combo-count');
+        const startScreen = document.getElementById('start-screen');
+        const gameoverScreen = document.getElementById('gameover-screen');
+        const aiLoading = document.getElementById('ai-loading');
+        const startBtn = document.getElementById('start-btn');
+        const finalScore = document.getElementById('final-score');
+        const playerRank = document.getElementById('player-rank');
+        const medalEmoji = document.getElementById('medal-emoji');
+        const uiLayer = document.getElementById('ui-layer');
+        const soundBtn = document.getElementById('sound-btn');
+        const soundIcon = document.getElementById('sound-icon');
+        const soundStatus = document.getElementById('sound-status');
+        const fallbackNotification = document.getElementById('fallback-notification');
+
+        // สังเคราะห์คลังคำศัพท์สูตรเคมี (แปลงตัวเลขในสตริงเป็นอักขระตัวห้อย)
+        function toSubscript(formula) {
+            const subs = {
+                '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
+                '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉'
+            };
+            return formula.split('').map(char => subs[char] || char).join('');
+        }
+
+        const ionicCompounds = ["NaCl", "MgO", "CaCl2", "Al2O3", "KI", "CaCO3", "NaOH", "KNO3", "Mg(NO3)2", "MgCl2"].map(toSubscript);
+        const covalentCompounds = ["H2O", "CO2", "N2O5", "PCl3", "NH3", "CO", "CH4", "SO2", "CH3COOH", "H2O2"].map(toSubscript);
+
+        // ตัวแปรการทำงานและสถานะเกม
+        let gameState = "LOADING"; 
+        let score = 0;
+        let combo = 0;
+        let timeLeft = 120;
+        let gameTimer = null;
+        let isMuted = false;
+
+        // ออบเจ็กต์ภายในระบบเกม
+        let balloons = [];
+        let particles = [];
+        let floatingTexts = [];
+        let pointerX = 0, pointerY = 0;
+        let isHandPresent = false;
+        let useMouseFallback = true; // เปิดใช้งานระบบเมาส์เป็นทางเลือกเผื่อกล้องขัดข้อง
+
+        // สคริปต์สังเคราะห์เสียงโดยตรงผ่าน Web Audio API
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let bgmOscillator = null;
+        let bgmGainNode = null;
+
+        function startBGM() {
+            if (isMuted) return;
+            try {
+                if (bgmOscillator) { bgmOscillator.stop(); }
+                
+                bgmGainNode = audioCtx.createGain();
+                bgmGainNode.gain.setValueAtTime(0.02, audioCtx.currentTime); // ตั้งเสียงคลอเบาๆ
+                bgmGainNode.connect(audioCtx.destination);
+
+                // สร้างจังหวะดนตรีวนรอบแบบย้อนยุค
+                let now = audioCtx.currentTime;
+                let notes = [261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25]; // C4 ถึง C5
+
+                function playBgmPattern() {
+                    if (gameState !== "PLAYING" || isMuted) return;
+                    let osc = audioCtx.createOscillator();
+                    osc.type = 'triangle';
+                    let randomNote = notes[Math.floor(Math.random() * notes.length)];
+                    osc.frequency.setValueAtTime(randomNote, audioCtx.currentTime);
+                    osc.connect(bgmGainNode);
+                    osc.start();
+                    osc.stop(audioCtx.currentTime + 0.3);
+                    setTimeout(playBgmPattern, 350);
+                }
+
+                playBgmPattern();
+            } catch (e) {
+                console.log("Audio Context initialization deferred:", e);
+            }
+        }
+
+        function playSoundPop(success) {
+            if (isMuted) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (success) {
+                // เสียงน่ารักสดใสเมื่อเจาะถูก
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(523.25, audioCtx.currentTime); // C5
+                osc.frequency.exponentialRampToValueAtTime(1046.50, audioCtx.currentTime + 0.15); // C6
+                gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.15);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.15);
+            } else {
+                // เสียงกระแทกหม่นหมองเมื่อเจาะโดนสารโคเวเลนต์
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(220.00, audioCtx.currentTime); // A3
+                osc.frequency.linearRampToValueAtTime(110.00, audioCtx.currentTime + 0.3); // A2
+                gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.3);
+            }
+        }
+
+        function playSoundGameOver() {
+            if (isMuted) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(523.25, audioCtx.currentTime);
+            osc.frequency.linearRampToValueAtTime(659.25, audioCtx.currentTime + 0.15);
+            osc.frequency.linearRampToValueAtTime(783.99, audioCtx.currentTime + 0.3);
+            osc.frequency.linearRampToValueAtTime(1046.50, audioCtx.currentTime + 0.5);
+            gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.6);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.6);
+        }
+
+        // คลาสวัตถุลูกโป่งลอยขึ้นจากขอบล่าง
+        class Balloon {
+            constructor() {
+                this.radius = Math.random() * 15 + 50; 
+                this.x = Math.random() * (canvasElement.width - this.radius * 2.2) + this.radius * 1.1;
+                this.y = canvasElement.height + this.radius + 50;
+                this.speed = Math.random() * 1.5 + 1.8 + (score * 0.01); // ปรับแต่งตามระดับคะแนนที่เพิ่มขึ้น
+                this.swingSpeed = Math.random() * 0.02 + 0.01;
+                this.swingRange = Math.random() * 20 + 10;
+                this.swingOffset = Math.random() * 100;
+                
+                // สุ่มประเภทของสารเคมี
+                this.isIonic = Math.random() < 0.45; // โอกาสเกิดสารไอออนิกประมาณ 45%
+                if (this.isIonic) {
+                    this.label = ionicCompounds[Math.floor(Math.random() * ionicCompounds.length)];
+                    // โทนสีร้อนสดใส สำหรับสารประกอบไอออนิก (แดง/ส้ม/บานเย็น)
+                    const colors = ['#f43f5e', '#ff007f', '#f97316', '#ec4899'];
+                    this.color = colors[Math.floor(Math.random() * colors.length)];
+                } else {
+                    this.label = covalentCompounds[Math.floor(Math.random() * covalentCompounds.length)];
+                    // โทนสีเย็นสดใส สำหรับสารประกอบโคเวเลนต์ (ฟ้า/เขียว/ม่วง)
+                    const colors = ['#06b6d4', '#10b981', '#8b5cf6', '#00f5d4'];
+                    this.color = colors[Math.floor(Math.random() * colors.length)];
+                }
+            }
+
+            update() {
+                this.y -= this.speed;
+                // สร้างพฤติกรรมแกว่งไปมาซ้ายขวาตามคลื่นไซน์ให้เสมือนจริง
+                this.swingOffset += this.swingSpeed;
+                this.currentX = this.x + Math.sin(this.swingOffset) * this.swingRange;
+            }
+
+            draw() {
+                ctx.save();
+                
+                // 1. วาดเชือกลูกโป่งแบบอ่อนช้อย
+                ctx.beginPath();
+                ctx.moveTo(this.currentX, this.y + this.radius);
+                ctx.quadraticCurveTo(this.currentX - 8, this.y + this.radius + 15, this.currentX + 5, this.y + this.radius + 35);
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+
+                // 2. เติมเงาเฉดดิ้งเลียนแบบ 3D ทรงกลมการ์ตูน
+                let gradient = ctx.createRadialGradient(
+                    this.currentX - this.radius * 0.25, this.y - this.radius * 0.25, this.radius * 0.05,
+                    this.currentX, this.y, this.radius
+                );
+                gradient.addColorStop(0, '#ffffff');
+                gradient.addColorStop(0.3, this.color);
+                gradient.addColorStop(1, this.getDarkColor(this.color));
+
+                ctx.beginPath();
+                ctx.arc(this.currentX, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = gradient;
+                
+                // เงาใต้ลูกโป่ง
+                ctx.shadowColor = 'rgba(0, 0, 0, 0.4)';
+                ctx.shadowBlur = 15;
+                ctx.shadowOffsetY = 8;
+                ctx.fill();
+
+                // 3. วาดปมหางลูกโป่ง
+                ctx.shadowBlur = 0;
+                ctx.shadowOffsetY = 0;
+                ctx.beginPath();
+                ctx.moveTo(this.currentX, this.y + this.radius);
+                ctx.lineTo(this.currentX - 8, this.y + this.radius + 8);
+                ctx.lineTo(this.currentX + 8, this.y + this.radius + 8);
+                ctx.closePath();
+                ctx.fillStyle = this.color;
+                ctx.fill();
+
+                // 4. วาดสติกเกอร์เรืองแสงไฮไลต์ผิวนุ่ม
+                ctx.beginPath();
+                ctx.ellipse(this.currentX - this.radius * 0.4, this.y - this.radius * 0.4, this.radius * 0.12, this.radius * 0.2, Math.PI / 4, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+                ctx.fill();
+
+                // 5. วาดตัวหนังสือสูตรเคมี (ฟอนต์คมชัด มีเงาขอบสีดำรองรับ)
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 24px Kanit';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.strokeStyle = '#020617';
+                ctx.lineWidth = 5;
+                ctx.strokeText(this.label, this.currentX, this.y);
+                ctx.fillText(this.label, this.currentX, this.y);
+
+                ctx.restore();
+            }
+
+            getDarkColor(hex) {
+                let num = parseInt(hex.replace("#",""), 16),
+                amt = -40,
+                R = (num >> 16) + amt,
+                G = (num >> 8 & 0x00FF) + amt,
+                B = (num & 0x0000FF) + amt;
+                return "#" + (0x1000000 + (R<255?R<0?0:R:255)*0x10000 + (G<255?G<0?0:G:255)*0x100 + (B<255?B<0?0:B:255)).toString(16).slice(1);
+            }
+        }
+
+        // คลาสระบบอนุภาคสะเก็ดระเบิด (Particle Blast Effect)
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                this.radius = Math.random() * 4 + 2;
+                this.angle = Math.random() * Math.PI * 2;
+                this.speed = Math.random() * 6 + 3;
+                this.gravity = 0.15;
+                this.alpha = 1;
+                this.decay = Math.random() * 0.02 + 0.015;
+            }
+            update() {
+                this.x += Math.cos(this.angle) * this.speed;
+                this.y += Math.sin(this.angle) * this.speed + this.gravity;
+                this.alpha -= this.decay;
+            }
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.alpha;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // คลาสตัวเลขคะแนนลอยตัวหลังเจาะ (Floating Score Indicator)
+        class FloatingText {
+            constructor(x, y, text, color) {
+                this.x = x;
+                this.y = y;
+                this.text = text;
+                this.color = color;
+                this.alpha = 1;
+                this.speedY = -1.8;
+                this.life = 40;
+            }
+            update() {
+                this.y += this.speedY;
+                this.alpha -= 0.025;
+            }
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = Math.max(0, this.alpha);
+                ctx.fillStyle = this.color;
+                ctx.font = 'bold 28px Kanit';
+                ctx.textAlign = 'center';
+                ctx.strokeStyle = '#000000';
+                ctx.lineWidth = 4;
+                ctx.strokeText(this.text, this.x, this.y);
+                ctx.fillText(this.text, this.x, this.y);
+                ctx.restore();
+            }
+        }
+
+        // ปรับเทียบขนาด Canvas อัตโนมัติตามขนาดจอ
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // ------------------ ระบบตรวจจับการเคลื่อนไหวผ่านเว็บแคม (MediaPipe Hands AI) ------------------
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.65
+        });
+
+        hands.onResults(handleHandDetections);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({ image: videoElement });
+            },
+            width: 1280,
+            height: 720
+        });
+
+        // เปิดใช้งานกล้องและโหลด AI
+        camera.start().then(() => {
+            gameState = "START";
+            aiLoading.classList.add('hidden');
+            startBtn.classList.remove('hidden');
+            fallbackNotification.classList.remove('opacity-0');
+        }).catch(err => {
+            console.warn("ไม่พบกล้องเว็บแคมหรือโดนบล็อกการตั้งค่าความปลอดภัย บังคับเปิดโหมดเมาส์สำรอง", err);
+            gameState = "START";
+            aiLoading.innerHTML = `<span class="text-amber-400 font-bold"><i class="fa-solid fa-triangle-exclamation"></i> เล่นโหมดสัมผัส/เมาส์ เนื่องจากไม่มีเว็บแคม</span>`;
+            startBtn.classList.remove('hidden');
+        });
+
+        function handleHandDetections(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                isHandPresent = true;
+                const hand = results.multiHandLandmarks[0];
+                // ดึงพิกัดดัชนีปลายนิ้วชี้หลัก (Index Finger Tip Landmark = 8)
+                const indexTip = hand[8];
+                
+                // แปลงสัดส่วนอัตราส่วน 0-1 ไปเป็นตำแหน่งพิกเซลจริงบนสกรีนบอร์ดเกม (และทำการ Mirror ภาพ)
+                pointerX = (1 - indexTip.x) * canvasElement.width;
+                pointerY = indexTip.y * canvasElement.height;
+            } else {
+                isHandPresent = false;
+            }
+        }
+
+        // ------------------ การดักจับพิกัดสำรองเมื่อผู้ใช้เล่นผ่าน เมาส์/ทัชสกรีน ------------------
+        window.addEventListener('mousemove', (e) => {
+            if (!isHandPresent && useMouseFallback) {
+                pointerX = e.clientX;
+                pointerY = e.clientY;
+            }
+        });
+
+        window.addEventListener('mousedown', (e) => {
+            if (!isHandPresent && useMouseFallback) {
+                triggerManualPop(e.clientX, e.clientY);
+            }
+        });
+
+        // รองรับระบบ Touch Screen บนสมาร์ตโฟน/กระดานสัมผัสอัจฉริยะ
+        window.addEventListener('touchstart', (e) => {
+            if (!isHandPresent && useMouseFallback && e.touches.length > 0) {
+                const touch = e.touches[0];
+                pointerX = touch.clientX;
+                pointerY = touch.clientY;
+                triggerManualPop(touch.clientX, touch.clientY);
+            }
+        }, { passive: true });
+
+        window.addEventListener('touchmove', (e) => {
+            if (!isHandPresent && useMouseFallback && e.touches.length > 0) {
+                const touch = e.touches[0];
+                pointerX = touch.clientX;
+                pointerY = touch.clientY;
+            }
+        }, { passive: true });
+
+        // ตรวจจับชนอัตโนมัติเมื่อกดสัมผัสหน้าจอ
+        function triggerManualPop(cx, cy) {
+            if (gameState !== "PLAYING") return;
+            for (let i = balloons.length - 1; i >= 0; i--) {
+                let dist = Math.hypot(cx - balloons[i].currentX, cy - balloons[i].y);
+                if (dist < balloons[i].radius) {
+                    executePopEvent(i);
+                    break; // กดโดนหนึ่งลูก ป้องกันโดนพร้อมกันหลายลูกซ้อนทับกัน
+                }
+            }
+        }
+
+        // ------------------ กลไกหลักของการเจาะและคะแนน ------------------
+        function executePopEvent(index) {
+            const popped = balloons[index];
+            balloons.splice(index, 1);
+
+            // กระจายอนุภาคระเบิดกระจายรอบทิศทาง
+            for (let p = 0; p < 18; p++) {
+                particles.push(new Particle(popped.currentX, popped.y, popped.color));
+            }
+
+            if (popped.isIonic) {
+                // คะแนนตามเป้าหมายของโจทย์ (ไอออนิก)
+                combo++;
+                let bonus = Math.floor(combo / 5) * 5; // โบนัสเพิ่มทีละ +5 ทุกๆ 5 คอมโบ
+                let earnedPoints = 10 + bonus;
+                score += earnedPoints;
+                
+                // อัปเดต Combo Badge
+                if (combo > 1) {
+                    comboCount.innerText = `x${combo}`;
+                    comboBadge.style.transform = "scale(1)";
+                }
+
+                // ตัวเลขลอยตัวแสดงคะแนน
+                let floatMsg = `+${earnedPoints}`;
+                if (bonus > 0) floatMsg += ` (Combo Bonus!)`;
+                floatingTexts.push(new FloatingText(popped.currentX, popped.y, floatMsg, '#10b981'));
+                playSoundPop(true);
+            } else {
+                // ตอบผิด (โดนสารประกอบโคเวเลนต์)
+                combo = 0;
+                comboBadge.style.transform = "scale(0)";
+                
+                score = Math.max(0, score - 5); // ปรับหักแต้มตามเงื่อนไขกติกา
+                floatingTexts.push(new FloatingText(popped.currentX, popped.y, '-5', '#ef4444'));
+                playSoundPop(false);
+            }
+
+            scoreText.innerText = score;
+        }
+
+        // ------------------ การจัดการลูปควบคุมส่วนกลาง (Game Loop) ------------------
+        function startGame() {
+            gameState = "PLAYING";
+            score = 0;
+            combo = 0;
+            timeLeft = 120;
+            balloons = [];
+            particles = [];
+            floatingTexts = [];
+
+            scoreText.innerText = score;
+            timerText.innerText = timeLeft;
+            comboBadge.style.transform = "scale(0)";
+
+            startScreen.classList.add('hidden');
+            gameoverScreen.classList.add('hidden');
+            uiLayer.classList.remove('hidden');
+
+            startBGM();
+
+            // ตัวจับเวลาเดินถอยหลังเกณฑ์ 120 วินาที
+            if (gameTimer) clearInterval(gameTimer);
+            gameTimer = setInterval(() => {
+                timeLeft--;
+                timerText.innerText = timeLeft;
+                if (timeLeft <= 0) {
+                    concludeGame();
+                }
+            }, 1000);
+        }
+
+        function concludeGame() {
+            gameState = "GAMEOVER";
+            clearInterval(gameTimer);
+            uiLayer.classList.add('hidden');
+            gameoverScreen.classList.remove('hidden');
+            
+            finalScore.innerText = score;
+            playSoundGameOver();
+
+            // จัดระดับความประเมินและเหรียญรางวัลตามศักยภาพอย่างสมเหตุสมผล
+            if (score >= 200) {
+                playerRank.innerText = "ระดับ: นักวิทยาศาสตร์ปรมาจารย์ขั้นเทพ! (Master Chemist)";
+                medalEmoji.innerText = "🏆 ทองคำแชมป์เปี้ยน";
+            } else if (score >= 120) {
+                playerRank.innerText = "ระดับ: อัจฉริยะสารประกอบเคมี (Gold Level)";
+                medalEmoji.innerText = "🥇 เหรียญทอง";
+            } else if (score >= 60) {
+                playerRank.innerText = "ระดับ: ยอดนักวิจัยรุ่นใหม่ไฟแรง (Silver Level)";
+                medalEmoji.innerText = "🥈 เหรียญเงิน";
+            } else {
+                playerRank.innerText = "ระดับ: นักเรียนผ่านเกณฑ์พื้นฐาน (Bronze Level)";
+                medalEmoji.innerText = "🥉 เหรียญทองแดง";
+            }
+        }
+
+        function resetGame() {
+            startGame();
+        }
+
+        function toggleMute() {
+            isMuted = !isMuted;
+            if (isMuted) {
+                soundIcon.className = "fa-solid fa-volume-xmark text-slate-400";
+                soundStatus.innerText = "ปิดเสียงดนตรี";
+                if (bgmOscillator) {
+                    try { bgmOscillator.stop(); } catch(e){}
+                }
+            } else {
+                soundIcon.className = "fa-solid fa-volume-high text-emerald-400";
+                soundStatus.innerText = "เปิดเสียงดนตรี";
+                startBGM();
+            }
+        }
+
+        // แกนวาดกราฟิกหลักของระบบบนเบราว์เซอร์
+        function loop() {
+            ctx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            if (gameState === "PLAYING") {
+                // โอกาสการสุ่มปล่อยลูกโป่งให้มีความท้าทายมากขึ้นเมื่อคะแนนสูงขึ้น
+                let spawnChance = 0.02 + Math.min(0.03, score * 0.0001);
+                if (Math.random() < spawnChance && balloons.length < 10) {
+                    balloons.push(new Balloon());
+                }
+
+                // อัปเดตและระบายวาดลูกโป่ง
+                for (let i = balloons.length - 1; i >= 0; i--) {
+                    balloons[i].update();
+                    balloons[i].draw();
+
+                    // ลบลูกโป่งที่ลอยออกจากพิกัดจอภาพด้านบนสุด
+                    if (balloons[i].y < -balloons[i].radius * 2) {
+                        balloons.splice(i, 1);
+                        continue;
+                    }
+
+                    // การคำนวณตัดเล็บตรวจชน (Collision Detection) หากเล่นบนระบบ AR มือจริง
+                    if (isHandPresent) {
+                        let dist = Math.hypot(pointerX - balloons[i].currentX, pointerY - balloons[i].y);
+                        if (dist < balloons[i].radius) {
+                            executePopEvent(i);
+                        }
+                    }
+                }
+
+                // อัปเดตอนุภาคลูกระเบิดสะเก็ดดาว
+                for (let i = particles.length - 1; i >= 0; i--) {
+                    particles[i].update();
+                    particles[i].draw();
+                    if (particles[i].alpha <= 0) {
+                        particles.splice(i, 1);
+                    }
+                }
+
+                // อัปเดตตัวหนังสือลอยคะแนน
+                for (let i = floatingTexts.length - 1; i >= 0; i--) {
+                    floatingTexts[i].update();
+                    floatingTexts[i].draw();
+                    if (floatingTexts[i].alpha <= 0) {
+                        floatingTexts.splice(i, 1);
+                    }
+                }
+
+                // แสดงเป้าพิกัดเรืองแสง (Laser Ring Tip Indicator) แสดงให้สอดคล้อง
+                if (isHandPresent || (!isHandPresent && useMouseFallback)) {
+                    ctx.save();
+                    ctx.shadowBlur = 15;
+                    ctx.shadowColor = '#00f5d4';
+                    ctx.beginPath();
+                    ctx.arc(pointerX, pointerY, 15, 0, Math.PI * 2);
+                    ctx.fillStyle = 'rgba(0, 245, 212, 0.45)';
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 3;
+                    ctx.fill();
+                    ctx.stroke();
+
+                    // จุดสีขาวตัดกลางเป้าพิกัด
+                    ctx.beginPath();
+                    ctx.arc(pointerX, pointerY, 5, 0, Math.PI * 2);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fill();
+                    ctx.restore();
+                }
+            }
+
+            requestAnimationFrame(loop);
+        }
+
+        // เริ่มต้นลูป
+        loop();
+    </script>
+</body>
+</html>
